@@ -216,7 +216,7 @@ class CoverTimeBased(CoverEntity, RestoreEntity):
         await self._async_move(float(kwargs[ATTR_POSITION]))
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
-        """Stop the cover and switch both relays off."""
+        """Stop the cover and switch the relays off, or hold an end with sticky."""
         async with self._lock:
             self._run += 1
             self._cancel_timers()
@@ -230,7 +230,10 @@ class CoverTimeBased(CoverEntity, RestoreEntity):
             self._run += 1
             self._cancel_timers()
             self._tc.set_position(position)
-            if self._relay is not TravelDirection.STOPPED or self._sticky_end:
+            if (
+                self._relay is not TravelDirection.STOPPED
+                or self._rest_direction() is not TravelDirection.STOPPED
+            ):
                 await self._async_rest()
             self.async_write_ha_state()
 
@@ -305,7 +308,7 @@ class CoverTimeBased(CoverEntity, RestoreEntity):
     async def _async_end_of_travel(
         self, run: int, target: float, _now: datetime
     ) -> None:
-        """Switch the relays off once the travel time is over."""
+        """Switch the relays off, or hold an end with sticky, after the travel."""
         async with self._lock:
             if run != self._run:
                 return
@@ -350,23 +353,28 @@ class CoverTimeBased(CoverEntity, RestoreEntity):
         await self._async_switch(SERVICE_TURN_ON, on)
         self._relay = direction
 
-    async def _async_rest(self) -> None:
-        """Switch the relays for a stopped cover.
+    def _rest_direction(self) -> TravelDirection:
+        """Return the relay to keep on while stopped, STOPPED for none.
 
-        Both go off, except with sticky_travel_end_position when the cover is
-        fully open or closed: that relay stays on to keep pressing the motor
-        against the end stop.
+        Only with sticky_travel_end_position, and only at exactly fully open or
+        closed. The position is not rounded: just after leaving an end it is
+        still close to it, and holding that end's relay would reverse the motor
+        without the reverse delay.
         """
-        position = self._tc.current_position()
-        if position is not None:
-            position = round(position)
-        if self._sticky_end and position in (POSITION_OPEN, POSITION_CLOSED):
-            direction = (
-                TravelDirection.UP if position == POSITION_OPEN else TravelDirection.DOWN
-            )
-            await self._async_relay_on(direction)
-        else:
+        if self._sticky_end:
+            position = self._tc.current_position()
+            if position == POSITION_OPEN:
+                return TravelDirection.UP
+            if position == POSITION_CLOSED:
+                return TravelDirection.DOWN
+        return TravelDirection.STOPPED
+
+    async def _async_rest(self) -> None:
+        """Switch the relays for a stopped cover."""
+        if (direction := self._rest_direction()) is TravelDirection.STOPPED:
             await self._async_relays_off()
+        else:
+            await self._async_relay_on(direction)
 
     async def _async_relays_off(self) -> None:
         self._relay = TravelDirection.STOPPED

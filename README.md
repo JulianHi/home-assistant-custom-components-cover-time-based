@@ -70,6 +70,8 @@ data:
   position: 0
 ```
 
+With `sticky_travel_end_position`, setting 0 or 100 also switches that end's relay on, as if the cover had stopped there.
+
 ## Upgrading from 1.x
 
 Existing configurations keep working without changes.

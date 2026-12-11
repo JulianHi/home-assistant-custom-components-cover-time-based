@@ -432,3 +432,26 @@ async def test_not_sticky_by_default(
     await tick(hass, freezer, 11)
     assert position(hass) == 100
     assert relays(hass) == OFF
+
+
+async def test_sticky_not_held_just_after_leaving_the_end(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    await async_setup(hass, position=100, sticky_travel_end_position=True)
+    await call(hass, SERVICE_CLOSE_COVER)
+    await tick(hass, freezer, 0.01)  # position is still within rounding of 100
+    await call(hass, SERVICE_STOP_COVER)
+    assert relays(hass) == OFF
+
+
+async def test_sticky_set_known_position_at_end(hass: HomeAssistant) -> None:
+    await async_setup(hass, position=50, sticky_travel_end_position=True)
+    for pos, expected in ((0, CLOSING), (40, OFF), (100, OPENING)):
+        await hass.services.async_call(
+            "cover_time_based_ends_delay",
+            "set_known_position",
+            {ATTR_ENTITY_ID: COVER, "position": pos},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert relays(hass) == expected
