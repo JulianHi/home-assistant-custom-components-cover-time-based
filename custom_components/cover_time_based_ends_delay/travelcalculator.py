@@ -1,160 +1,116 @@
+"""Estimate the position of a cover from how long it has been moving.
+
+Positions follow Home Assistant: 0 is fully closed and 100 is fully open.
 """
-Module TravelCalculator provides functionality for predicting the current position of a Cover.
 
-E.g.:
+from __future__ import annotations
 
-* Given a Cover that takes 100 seconds to travel from top to bottom.
-* Starting from position 90, directed to position 60 at time 0.
-* At time 10 TravelCalculator will return position 80 (final position not reached).
-* At time 20 TravelCalculator will return position 70 (final position not reached).
-* At time 30 TravelCalculator will return position 60 (final position reached).
-
-Borrowed from XKNX implementation: https://github.com/XKNX/xknx/blob/main/xknx/devices/travelcalculator.py release 0.9.4.
-Thanks @farmio https://github.com/nagyrobi/home-assistant-custom-components-cover-rf-time-based/issues/50#issuecomment-1212172751
-"""
-import time
+from collections.abc import Callable
 from enum import Enum
+import time
+
+POSITION_CLOSED = 0.0
+POSITION_OPEN = 100.0
 
 
-class PositionType(Enum):
-    """Enum class for different type of calculated positions."""
+class TravelDirection(Enum):
+    """Direction in which a cover moves."""
 
-    UNKNOWN = 1
-    CALCULATED = 2
-    CONFIRMED = 3
+    STOPPED = "stopped"
+    UP = "up"
+    DOWN = "down"
 
 
-class TravelStatus(Enum):
-    """Enum class for travel status."""
-
-    DIRECTION_UP = 1
-    DIRECTION_DOWN = 2
-    STOPPED = 3
+def _clamp(position: float) -> float:
+    return min(POSITION_OPEN, max(POSITION_CLOSED, float(position)))
 
 
 class TravelCalculator:
-    """Class for calculating the current position of a cover."""
+    """Track a cover that moves at constant speed in each direction."""
 
-    # pylint: disable=too-many-instance-attributes
-
-    def __init__(self, travel_time_down, travel_time_up):
-        """Initialize TravelCalculator class."""
-        self.position_type = PositionType.UNKNOWN
-        self.last_known_position = 0
-
+    def __init__(
+        self,
+        travel_time_down: float,
+        travel_time_up: float,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        """Set the seconds a full travel takes in each direction."""
         self.travel_time_down = travel_time_down
         self.travel_time_up = travel_time_up
+        self._clock = clock
+        self._position: float | None = None
+        self._start_position = 0.0
+        self._start_time = 0.0
+        self._target = 0.0
+        self.direction = TravelDirection.STOPPED
 
-        self.travel_to_position = 0
-        self.travel_started_time = 0
-        self.travel_direction = TravelStatus.STOPPED
+    def _now(self) -> float:
+        # Looked up on every call so tests can freeze time.monotonic.
+        return self._clock() if self._clock else time.monotonic()
 
-        # 0 is closed, 100 is fully open
-        self.position_closed = 0
-        self.position_open = 100
+    def travel_time(self, direction: TravelDirection) -> float:
+        """Return the seconds a full travel takes in a direction."""
+        return (
+            self.travel_time_up
+            if direction is TravelDirection.UP
+            else self.travel_time_down
+        )
 
-        self.time_set_from_outside = None
+    def set_position(self, position: float | None) -> None:
+        """Set a known position, or None if unknown, and stop tracking."""
+        self._position = None if position is None else _clamp(position)
+        self.direction = TravelDirection.STOPPED
 
-    def set_position(self, position):
-        """Set known position of cover."""
-        self.last_known_position = position
-        self.travel_to_position = position
-        self.position_type = PositionType.CONFIRMED
+    def current_position(self) -> float | None:
+        """Return the estimated position, or None if it is unknown."""
+        if self.direction is TravelDirection.STOPPED:
+            return self._position
+        elapsed = max(0.0, self._now() - self._start_time)
+        if self.direction is TravelDirection.UP:
+            return min(
+                self._target,
+                self._start_position + elapsed * 100 / self.travel_time_up,
+            )
+        return max(
+            self._target,
+            self._start_position - elapsed * 100 / self.travel_time_down,
+        )
 
-    def stop(self):
-        """Stop traveling."""
-        self.last_known_position = self.current_position()
-        self.travel_to_position = self.last_known_position
-        self.position_type = PositionType.CALCULATED
-        self.travel_direction = TravelStatus.STOPPED
+    def start_travel(self, target: float) -> float:
+        """Start moving towards target and return the seconds it will take.
 
-    def start_travel(self, travel_to_position):
-        """Start traveling to position."""
-        self.stop()
-        self.travel_started_time = self.current_time()
-        self.travel_to_position = travel_to_position
-        self.position_type = PositionType.CALCULATED
+        If the position is unknown, the cover is assumed to start at the far
+        end, so the estimate covers the whole travel.
+        """
+        target = _clamp(target)
+        current = self.current_position()
+        if current is None:
+            current = POSITION_CLOSED if target >= 50 else POSITION_OPEN
+        if target == current:
+            self.set_position(current)
+            return 0.0
+        self.direction = (
+            TravelDirection.UP if target > current else TravelDirection.DOWN
+        )
+        self._start_position = current
+        self._start_time = self._now()
+        self._target = target
+        return self.time_to_target()
 
-        self.travel_direction = \
-            TravelStatus.DIRECTION_UP \
-            if travel_to_position > self.last_known_position else \
-            TravelStatus.DIRECTION_DOWN
+    def stop(self) -> None:
+        """Stop at the current estimated position."""
+        self.set_position(self.current_position())
 
-    def start_travel_up(self):
-        """Start traveling up."""
-        self.start_travel(self.position_open)
+    def time_to_target(self) -> float:
+        """Return the seconds left until the target is reached."""
+        current = self.current_position()
+        if self.direction is TravelDirection.STOPPED or current is None:
+            return 0.0
+        return abs(self._target - current) * self.travel_time(self.direction) / 100
 
-    def start_travel_down(self):
-        """Start traveling down."""
-        self.start_travel(self.position_closed)
-
-    def current_position(self):
-        """Return current (calculated or known) position."""
-        if self.position_type == PositionType.CALCULATED:
-            return self._calculate_position()
-        return self.last_known_position
-
-    def is_traveling(self):
-        """Return if cover is traveling."""
-        return self.current_position() != self.travel_to_position
-
-    def position_reached(self):
-        """Return if cover has reached designated position."""
-        return self.current_position() == self.travel_to_position
-
-    def is_open(self):
-        """Return if cover is (fully) open."""
-        return self.current_position() == self.position_open
-
-    def is_closed(self):
-        """Return if cover is (fully) closed."""
-        return self.current_position() == self.position_closed
-
-    def _calculate_position(self):
-        """Return calculated position."""
-        relative_position = self.travel_to_position - self.last_known_position
-
-        def position_reached_or_exceeded(relative_position):
-            """Return if designated position was reached."""
-            if relative_position >= 0 \
-                    and self.travel_direction == TravelStatus.DIRECTION_DOWN:
-                return True
-            if relative_position <= 0 \
-                    and self.travel_direction == TravelStatus.DIRECTION_UP:
-                return True
-            return False
-
-        if position_reached_or_exceeded(relative_position):
-            return self.travel_to_position
-
-        travel_time = self._calculate_travel_time(relative_position)
-        if self.current_time() > self.travel_started_time + travel_time:
-            return self.travel_to_position
-        progress = (self.current_time()-self.travel_started_time)/travel_time
-        position = self.last_known_position + relative_position * progress
-        return int(position)
-
-    def _calculate_travel_time(self, relative_position):
-        """Calculate time to travel to relative position."""
-        travel_direction = \
-            TravelStatus.DIRECTION_UP \
-            if relative_position > 0 else \
-            TravelStatus.DIRECTION_DOWN
-        travel_time_full = \
-            self.travel_time_up \
-            if travel_direction == TravelStatus.DIRECTION_UP else \
-            self.travel_time_down
-        travel_range = self.position_open - self.position_closed
-
-        return travel_time_full * abs(relative_position) / travel_range
-
-    def current_time(self):
-        """Get current time. May be modified from outside (for unit tests)."""
-        # time_set_from_outside is  used within unit tests
-        if self.time_set_from_outside is not None:
-            return self.time_set_from_outside
-        return time.time()
-
-    def __eq__(self, other):
-        """Equal operator."""
-        return self.__dict__ == other.__dict__
+    def position_reached(self) -> bool:
+        """Return True when not moving or once the target has been reached."""
+        return (
+            self.direction is TravelDirection.STOPPED
+            or self.current_position() == self._target
+        )

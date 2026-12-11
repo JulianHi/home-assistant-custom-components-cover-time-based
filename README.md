@@ -1,52 +1,97 @@
-# Cover Time Based Component
+# Cover Time Based (ends delay)
 
-<img src="custom_components/cover_time_based_ends_delay/brand/icon@2x.png" width="96" align="right" alt="Cover Time Based icon">
+<img src="custom_components/cover_time_based_ends_delay/brand/icon@2x.png" width="96" align="right" alt="icon">
 
-Cover Time Based Component for your Home-Assistant (http://www.home-assistant.io)
+> Fork of [davidramosweb/home-assistant-custom-components-cover-time-based](https://github.com/davidramosweb/home-assistant-custom-components-cover-time-based), kept in sync with upstream 2.0.1. It installs under its own domain `cover_time_based_ends_delay`, so it can run next to the original. The one addition is `sticky_travel_end_position` (see below).
 
-With this component you can add a time-based cover. You can set a switch to open and another to close the cover. 
-For example, you can use an Aqara Wall Switch Double Key and standard 4 wire motor roller shutters to do this.
+A Home Assistant cover for roller shutters, blinds and awnings moved by two relays: one opens and the other closes. There is no position sensor, so the cover estimates its position from how long each relay has been on.
 
-Features:
-* Position tracking is calculated locally (bundled `travelcalculator.py`, adapted from XKNX 0.9.4) - no external `xknx` requirement anymore.
-* Optional `sticky_travel_end_position`: when the cover stops at a fully closed (0) or fully open (100) position, the corresponding switch stays on, so the motor keeps pushing against the end stop. Useful for shutters that need to be pressed into the end position.
-* Optional `unique_id`, so the entity can be managed in the Home Assistant UI. Defaults to the device id.
+For example, an Aqara double wall switch or dual relay with a standard four-wire roller shutter motor.
+
+
+## Requirements
+
+Home Assistant 2024.11 or newer. Version 2.0.0 was tested with 2026.10 and 2026.12.
 
 ## Installation
-* Copy all files in custom_components/cover_time_based_ends_delay to your <config directory>/custom_components/cover_time_based_ends_delay/ directory.
-* Restart Home-Assistant.
-* Add the configuration to your configuration.yaml file.
 
-### Usage
-To use this component in your installation, add the following to your configuration.yaml file:
+- **HACS**: add `JulianHi/home-assistant-custom-components-cover-time-based` as a custom repository of type *Integration*, install **Cover Time Based (ends delay)** and restart Home Assistant.
+- **Manually**: copy `custom_components/cover_time_based_ends_delay` into `<config>/custom_components/` and restart Home Assistant.
 
-### Example configuration.yaml entry
+## Configuration
 
-```
+Add the covers to `configuration.yaml`:
+
+```yaml
 cover:
   - platform: cover_time_based_ends_delay
-	devices:
-	  room_rolling_shutter:
-	   name: Room Rolling Shutter
-	   travelling_time_down: 23
-	   travelling_time_up: 25
-	   open_switch_entity_id: switch.wall_switch_right
-	   close_switch_entity_id: switch.wall_switch_left
-	   sticky_travel_end_position: false
-	   unique_id: room_rolling_shutter
-	   aliases:
-	    - room_rolling_shutter
+    devices:
+      room_rolling_shutter:
+        name: Room Rolling Shutter
+        open_switch_entity_id: switch.wall_switch_right
+        close_switch_entity_id: switch.wall_switch_left
+        travelling_time_down: 23
+        travelling_time_up: 25
+      awning:
+        name: Awning
+        open_switch_entity_id: switch.awning_open
+        close_switch_entity_id: switch.awning_close
+        travelling_time_down: 47
+        travelling_time_up: 50
+        extra_travelling_time_down: 10
+        full_travel_at_ends: true
 ```
 
-
-### Options
 | Option | Required | Default | Description |
 |---|---|---|---|
-| `name` | no | device id | Friendly name |
-| `travelling_time_down` | no | 25 | Seconds to fully close |
-| `travelling_time_up` | no | 25 | Seconds to fully open |
-| `open_switch_entity_id` | yes | | Switch that opens the cover |
-| `close_switch_entity_id` | yes | | Switch that closes the cover |
-| `sticky_travel_end_position` | no | `false` | Keep the switch on when stopped at position 0 or 100 |
-| `unique_id` | no | device id | Unique id of the entity |
-| `aliases` | no | | List of aliases |
+| `open_switch_entity_id` | yes | | Entity switched on to open the cover: a switch, a light, an input boolean or anything else `homeassistant.turn_on` accepts. |
+| `close_switch_entity_id` | yes | | Entity switched on to close the cover. |
+| `name` | no | the key | Name of the cover. |
+| `unique_id` | no | the key | ID of the cover in the entity registry. |
+| `travelling_time_down` | no | 25 | Seconds from fully open to fully closed. Decimals are allowed. |
+| `travelling_time_up` | no | 25 | Seconds from fully closed to fully open. |
+| `extra_travelling_time_down` | no | 0 | Seconds the close relay stays on after the cover is fully closed. |
+| `extra_travelling_time_up` | no | 0 | Seconds the open relay stays on after the cover is fully open. |
+| `full_travel_at_ends` | no | false | When opening or closing fully, keep the relay on for the whole travel time plus the extra time, even if the cover is already there or nearly there. This brings the estimate back in step with the end stops. Use it only with motors that stop by themselves at the ends. |
+| `sticky_travel_end_position` | no | false | **Fork only.** When the cover stops fully open or fully closed (end of travel, or the stop command at 0 or 100), the relay for that direction stays on and keeps pressing the motor against the end stop. Moving away from the end switches the relays over as usual. |
+| `reverse_delay` | no | 1 | Seconds both relays stay off before the cover changes direction. |
+
+Positions follow Home Assistant: 0 is closed and 100 is open. The last position is restored after a restart.
+
+## Service
+
+`cover_time_based_ends_delay.set_known_position` tells a cover where it really is, without moving it. Use it when the estimate no longer matches, for example after the cover was moved by other means:
+
+```yaml
+action: cover_time_based_ends_delay.set_known_position
+target:
+  entity_id: cover.room_rolling_shutter
+data:
+  position: 0
+```
+
+## Upgrading from 1.x
+
+Existing configurations keep working without changes.
+
+- **No requirements**: the `xknx==0.9.4` requirement is gone. It replaced the newer xknx that Home Assistant's KNX integration needs.
+- **Unique IDs**: each cover gets a unique ID, its key under `devices`, so its area, name and other settings can be changed from the UI. Entity IDs stay the same. Keys must be unique across all `cover_time_based_ends_delay` entries; set `unique_id` on a cover if two of them share a key.
+- **Extra travelling time**: it no longer blocks Home Assistant. Recent releases stop the old blocking wait with an error, which left the relay on.
+- **Relays**: the other relay is switched off, and the call has finished, before a relay is switched on. The cover waits `reverse_delay` seconds before changing direction.
+- **State updates**: the position is published once per second while moving instead of ten times, and the relays are stopped at the exact time.
+- **Attributes**: the travelling times show up again as state attributes.
+- **Aliases**: `aliases` is still accepted but no longer used.
+
+## Development
+
+The tests use [pytest-homeassistant-custom-component](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component) and need Python 3.14:
+
+```bash
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements_test.txt
+.venv/bin/pytest
+```
+
+## License
+
+MIT
